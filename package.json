@@ -1,0 +1,30 @@
+{
+  "name": "agy-context-guard",
+  "version": "0.1.0",
+  "description": "Local PreInvocation hook for Antigravity Desktop that monitors exact context tokens and account quota, triggers a 5% quota circuit breaker, and coordinates Swarm account-switch handoffs.",
+  "main": "context-guard-hook.cjs",
+  "bin": {
+    "agy-context-guard": "bin/install.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/context-guard.test.cjs",
+    "install-hook": "node bin/install.mjs",
+    "uninstall-hook": "node bin/install.mjs --uninstall"
+  },
+  "keywords": [
+    "antigravity",
+    "hook",
+    "context-guard",
+    "quota",
+    "circuit-breaker",
+    "swarm"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/looooown2006/agy-context-guard.git"
+  }
+}
