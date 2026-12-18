@@ -166,3 +166,65 @@ test('trips hard quota circuit breaker at <=5% and respects bypass commands', as
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ignores stale pre-compact generatorMetadata on the turn right after /compact', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-guard-postcompact-'));
+  const transcript = path.join(tmpDir, 'transcript.jsonl');
+  fs.writeFileSync(transcript, 'x'.repeat(4096), 'utf8');
+
+  let generatorMetadata = [{ chatModel: { usage: { inputTokens: 11000, cacheReadTokens: 300000 } } }];
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url.endsWith('/RetrieveUserQuotaSummary')) {
+      res.end(JSON.stringify({ response: { groups: [{ buckets: [{ bucketId: 'gemini-weekly', remainingFraction: 0.9 }] }] } }));
+      return;
+    }
+    if (req.url.endsWith('/GetCascadeTrajectoryGeneratorMetadata')) {
+      res.end(JSON.stringify({ generatorMetadata }));
+      return;
+    }
+    res.end('{}');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = `127.0.0.1:${server.address().port}`;
+
+  try {
+    // 1. Pre-compact warning at 311k
+    const warnOut = await runHook(
+      { conversationId: 'conv-pc', lastUserInput: 'hi', modelName: 'gemini-3-pro', artifactDirectoryPath: tmpDir, transcriptPath: transcript },
+      { ANTIGRAVITY_LS_ADDRESS: addr, AGY_QUOTA_CACHE_TTL_MS: '1' }
+    );
+    assert.ok(warnOut.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown.includes('311k / 512k'));
+
+    // 2. User runs /compact
+    const compactOut = await runHook(
+      { conversationId: 'conv-pc', lastUserInput: 'compact', modelName: 'gemini-3-pro', artifactDirectoryPath: tmpDir, transcriptPath: transcript },
+      { ANTIGRAVITY_LS_ADDRESS: addr, AGY_QUOTA_CACHE_TTL_MS: '1' }
+    );
+    assert.deepEqual(compactOut, {});
+
+    // 3. Immediately after /compact, LS still returns stale 311k (or 1 summarization entry of 311k)
+    generatorMetadata = [
+      { chatModel: { usage: { inputTokens: 11000, cacheReadTokens: 300000 } } },
+      { chatModel: { usage: { inputTokens: 311000, cacheReadTokens: 0 } } },
+    ];
+    const nextOut = await runHook(
+      { conversationId: 'conv-pc', lastUserInput: 'continue', modelName: 'gemini-3-pro', artifactDirectoryPath: tmpDir, transcriptPath: transcript },
+      { ANTIGRAVITY_LS_ADDRESS: addr, AGY_QUOTA_CACHE_TTL_MS: '1' }
+    );
+    assert.deepEqual(nextOut, {});
+
+    // 4. Once real post-compact turn completes at 54.7k, awaitingPostCompact clears
+    generatorMetadata.push({ chatModel: { usage: { inputTokens: 4700, cacheReadTokens: 50000 } } });
+    const postOut = await runHook(
+      { conversationId: 'conv-pc', lastUserInput: 'next', modelName: 'gemini-3-pro', artifactDirectoryPath: tmpDir, transcriptPath: transcript },
+      { ANTIGRAVITY_LS_ADDRESS: addr, AGY_QUOTA_CACHE_TTL_MS: '1' }
+    );
+    assert.deepEqual(postOut, {});
+    const state = JSON.parse(fs.readFileSync(path.join(tmpDir, 'scratch', '.context_guard_state.json'), 'utf8'));
+    assert.equal(state['conv-pc'].awaitingPostCompact, false);
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

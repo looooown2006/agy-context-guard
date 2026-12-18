@@ -176,7 +176,7 @@ async function fetchQuotaSummary(cacheFile, epCacheFile) {
   return data;
 }
 
-async function fetchExactContextTokens(conversationId, epCacheFile) {
+async function fetchExactContextSnapshot(conversationId, epCacheFile) {
   if (!conversationId || conversationId === 'default') return null;
   const data = await callLsRpc(
     'GetCascadeTrajectoryGeneratorMetadata',
@@ -192,7 +192,9 @@ async function fetchExactContextTokens(conversationId, epCacheFile) {
       const inputTokens = Number(usage.inputTokens || 0);
       const cacheReadTokens = Number(usage.cacheReadTokens || 0);
       const total = inputTokens + cacheReadTokens;
-      if (Number.isFinite(total) && total > 0) return total;
+      if (Number.isFinite(total) && total > 0) {
+        return { tokens: total, gmLen: arr.length };
+      }
     }
   }
   return null;
@@ -269,11 +271,15 @@ async function main() {
   }
 
   if (isCompactCmd) {
+    const snap = await fetchExactContextSnapshot(conversationId, epCacheFile);
     allState[conversationId] = {
       ...prev,
       baselineBytes: bytes,
       lastBytes: bytes,
       warnedLevel: 0,
+      awaitingPostCompact: true,
+      compactPreTokens: snap?.tokens || 0,
+      compactGmLen: snap?.gmLen || 0,
       updatedAt: new Date().toISOString(),
     };
     saveJson(stateFile, allState);
@@ -308,7 +314,26 @@ async function main() {
   }
 
   // 2. Get exact active context tokens via GetCascadeTrajectoryGeneratorMetadata
-  const exactTokens = await fetchExactContextTokens(conversationId, epCacheFile);
+  const snap = await fetchExactContextSnapshot(conversationId, epCacheFile);
+  let awaitingPostCompact = Boolean(prev.awaitingPostCompact);
+  let exactTokens = snap ? snap.tokens : null;
+
+  if (awaitingPostCompact) {
+    const gmLen = snap ? snap.gmLen : 0;
+    const preTokens = Number(prev.compactPreTokens || 0);
+    const preGmLen = Number(prev.compactGmLen || 0);
+    const isStalePreCompact =
+      !snap ||
+      gmLen <= preGmLen ||
+      (preTokens > 0 && snap.tokens >= preTokens * 0.75 && gmLen <= preGmLen + 1);
+
+    if (isStalePreCompact) {
+      exactTokens = null;
+    } else {
+      awaitingPostCompact = false;
+    }
+  }
+
   let baselineBytes = isFirstSeen ? bytes : prev.baselineBytes || 0;
   if (bytes > 0 && bytes < baselineBytes) {
     baselineBytes = 0;
@@ -336,6 +361,7 @@ async function main() {
       baselineBytes,
       lastBytes: bytes,
       warnedLevel: 3,
+      awaitingPostCompact,
       updatedAt: new Date().toISOString(),
     };
     saveJson(stateFile, allState);
@@ -365,10 +391,12 @@ async function main() {
   if (lowestBucket && lowestBucket.frac <= QUOTA_WARN_PCT && !quotaWarned && !isBypass) {
     const pctStr = (lowestBucket.frac * 100).toFixed(1);
     allState[conversationId] = {
+      ...prev,
       baselineBytes,
       lastBytes: bytes,
       warnedLevel,
       quotaWarned: true,
+      awaitingPostCompact,
       updatedAt: new Date().toISOString(),
     };
     saveJson(stateFile, allState);
@@ -398,10 +426,12 @@ async function main() {
   }
 
   allState[conversationId] = {
+    ...prev,
     baselineBytes,
     lastBytes: bytes,
     warnedLevel: Math.max(warnedLevel, level),
     quotaWarned,
+    awaitingPostCompact,
     updatedAt: new Date().toISOString(),
   };
 
