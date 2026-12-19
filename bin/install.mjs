@@ -41,40 +41,26 @@ function writeJson(filePath, obj) {
 
 function installHookEntry(hooksFile) {
   const data = fs.existsSync(hooksFile) ? readJson(hooksFile) : {};
-  const hooks = data.hooks && typeof data.hooks === 'object' ? data.hooks : {};
-  const preList = Array.isArray(hooks.PreInvocation) ? hooks.PreInvocation : [];
-
-  const filtered = preList.filter(
-    (entry) =>
-      !(
-        entry &&
-        Array.isArray(entry.hooks) &&
-        entry.hooks.some((h) => String(h.command || '').includes('context-guard-hook.cjs'))
-      )
-  );
 
   if (UNINSTALL) {
-    hooks.PreInvocation = filtered;
-    data.hooks = hooks;
-    if (fs.existsSync(hooksFile)) {
+    if (data['context-guard']) {
+      delete data['context-guard'];
       writeJson(hooksFile, data);
       console.log(`Removed context-guard from ${hooksFile}`);
     }
     return;
   }
 
-  filtered.push({
-    hooks: [
+  data['context-guard'] = {
+    PreInvocation: [
       {
         type: 'command',
         command: `node "${installedHookPath}"`,
         timeout: 5,
       },
     ],
-  });
+  };
 
-  hooks.PreInvocation = filtered;
-  data.hooks = hooks;
   writeJson(hooksFile, data);
   console.log(`Registered PreInvocation hook in ${hooksFile}`);
 }

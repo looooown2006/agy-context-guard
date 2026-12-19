@@ -150,17 +150,19 @@ test('trips hard quota circuit breaker at <=5% and respects bypass commands', as
     assert.equal(blocked.terminationBehavior, 'terminate');
     assert.ok(blocked.injectSteps?.[0]?.errorMessage?.userMessage.includes('3p-weekly'));
 
-    // Bypass command passes through even when quota <= 5%
-    const bypassed = await runHook(
-      {
-        conversationId: 'conv-quota',
-        lastUserInput: '准备换号',
-        modelName: 'claude-sonnet-4',
-        artifactDirectoryPath: tmpDir,
-      },
-      { ANTIGRAVITY_LS_ADDRESS: addr, AGY_QUOTA_CACHE_TTL_MS: '1' }
-    );
-    assert.deepEqual(bypassed, {});
+    // Bypass commands pass through even when quota <= 5% (including prefixed phrases and 强制执行)
+    for (const cmd of ['准备换号', '推吧 强制执行', '强制执行', '强制继续']) {
+      const bypassed = await runHook(
+        {
+          conversationId: 'conv-quota',
+          lastUserInput: cmd,
+          modelName: 'claude-sonnet-4',
+          artifactDirectoryPath: tmpDir,
+        },
+        { ANTIGRAVITY_LS_ADDRESS: addr, AGY_QUOTA_CACHE_TTL_MS: '1' }
+      );
+      assert.deepEqual(bypassed, {});
+    }
   } finally {
     server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

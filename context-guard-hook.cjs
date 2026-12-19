@@ -242,7 +242,9 @@ async function main() {
   const conversationId = input.conversationId || 'default';
   const lastUserInput = String(input.lastUserInput || '').trim();
   const isCompactCmd = /^\/?compact\b/i.test(lastUserInput);
-  const isBypass = isCompactCmd || /^(准备换号|swarm\s*交接|按交接继续|强制继续|force)/i.test(lastUserInput);
+  const isBypass =
+    isCompactCmd ||
+    /(准备换号|swarm\s*交接|按交接继续|强制继续|强制执行|强行继续|\bforce\b)/i.test(lastUserInput);
 
   const stateBase = input.artifactDirectoryPath
     ? path.join(input.artifactDirectoryPath, 'scratch')
