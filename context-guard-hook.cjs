@@ -176,6 +176,33 @@ async function fetchQuotaSummary(cacheFile, epCacheFile) {
   return data;
 }
 
+function isCheckpointStep(step) {
+  const t = String(step?.type || '').toUpperCase();
+  if (
+    t === 'CORTEX_STEP_TYPE_CHECKPOINT' ||
+    t === 'CHECKPOINT' ||
+    t.includes('CHECKPOINT') ||
+    Boolean(step?.checkpoint && typeof step.checkpoint === 'object')
+  ) {
+    return true;
+  }
+  if (t.includes('SYSTEM') && typeof step?.content === 'string') {
+    return /^\s*#\s*Resuming from a compaction\b/i.test(step.content);
+  }
+  return false;
+}
+
+function getMaxStepIndex(entry) {
+  const idxs = entry?.stepIndices;
+  if (!Array.isArray(idxs) || idxs.length === 0) return -1;
+  let max = -1;
+  for (const v of idxs) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return max;
+}
+
 async function fetchExactContextSnapshot(conversationId, epCacheFile) {
   if (!conversationId || conversationId === 'default') return null;
   const data = await callLsRpc(
@@ -193,11 +220,37 @@ async function fetchExactContextSnapshot(conversationId, epCacheFile) {
       const cacheReadTokens = Number(usage.cacheReadTokens || 0);
       const total = inputTokens + cacheReadTokens;
       if (Number.isFinite(total) && total > 0) {
-        return { tokens: total, gmLen: arr.length };
+        return {
+          tokens: total,
+          gmLen: arr.length,
+          stepIndex: getMaxStepIndex(arr[i]),
+        };
       }
     }
   }
   return null;
+}
+
+async function hasRecentCompactionCheckpoint(conversationId, gmStepIndex, epCacheFile) {
+  if (!conversationId || conversationId === 'default') return false;
+  const body =
+    gmStepIndex >= 0
+      ? { cascadeId: conversationId, stepOffset: Math.max(0, gmStepIndex) }
+      : { cascadeId: conversationId };
+  const data = await callLsRpc('GetCascadeTrajectorySteps', body, epCacheFile);
+  const steps = data?.steps;
+  if (!Array.isArray(steps) || steps.length === 0) return false;
+
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const s = steps[i];
+    if (!isCheckpointStep(s)) continue;
+    const rawIdx = s?.metadata?.sourceTrajectoryStepInfo?.stepIndex;
+    const idx = rawIdx !== undefined && Number.isFinite(Number(rawIdx)) ? Number(rawIdx) : -1;
+    if (gmStepIndex < 0 || idx < 0 || idx >= gmStepIndex) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function evaluateQuota(quotaData, modelName) {
@@ -340,6 +393,31 @@ async function main() {
   if (bytes > 0 && bytes < baselineBytes) {
     baselineBytes = 0;
   }
+
+  // Only check for an auto-compaction checkpoint when about to warn/escalate
+  if (exactTokens !== null && exactTokens >= WARN_TOKENS) {
+    const compactedAfterGm = await hasRecentCompactionCheckpoint(
+      conversationId,
+      snap ? snap.stepIndex : -1,
+      epCacheFile
+    );
+    if (compactedAfterGm) {
+      allState[conversationId] = {
+        ...prev,
+        baselineBytes: bytes,
+        lastBytes: bytes,
+        warnedLevel: 0,
+        awaitingPostCompact: true,
+        compactPreTokens: exactTokens,
+        compactGmLen: snap ? snap.gmLen : 0,
+        updatedAt: new Date().toISOString(),
+      };
+      saveJson(stateFile, allState);
+      process.stdout.write('{}');
+      return;
+    }
+  }
+
   const deltaBytes = Math.max(0, bytes - baselineBytes);
   const activeTokens = exactTokens !== null ? exactTokens : Math.round(deltaBytes / BYTES_PER_TOKEN);
   const isExact = exactTokens !== null;

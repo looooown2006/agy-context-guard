@@ -230,3 +230,64 @@ test('ignores stale pre-compact generatorMetadata on the turn right after /compa
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('suppresses false alarm after auto-compaction checkpoint step', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-guard-autocompact-'));
+  const transcript = path.join(tmpDir, 'transcript.jsonl');
+  fs.writeFileSync(transcript, 'x'.repeat(4096), 'utf8');
+
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url.endsWith('/RetrieveUserQuotaSummary')) {
+      res.end(JSON.stringify({ response: { groups: [{ buckets: [{ bucketId: 'gemini-weekly', remainingFraction: 0.9 }] }] } }));
+      return;
+    }
+    if (req.url.endsWith('/GetCascadeTrajectoryGeneratorMetadata')) {
+      res.end(
+        JSON.stringify({
+          generatorMetadata: [
+            { stepIndices: [10], chatModel: { usage: { inputTokens: 8000, cacheReadTokens: 450000 } } },
+          ],
+        })
+      );
+      return;
+    }
+    if (req.url.endsWith('/GetCascadeTrajectorySteps')) {
+      res.end(
+        JSON.stringify({
+          steps: [
+            {
+              type: 'CORTEX_STEP_TYPE_CHECKPOINT',
+              metadata: { sourceTrajectoryStepInfo: { stepIndex: 11 } },
+              checkpoint: { summary: 'compacted' },
+            },
+          ],
+        })
+      );
+      return;
+    }
+    res.end('{}');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = `127.0.0.1:${server.address().port}`;
+
+  try {
+    const out = await runHook(
+      {
+        conversationId: 'conv-auto-pc',
+        lastUserInput: '继续',
+        modelName: 'gemini-3-pro',
+        artifactDirectoryPath: tmpDir,
+        transcriptPath: transcript,
+      },
+      { ANTIGRAVITY_LS_ADDRESS: addr, AGY_QUOTA_CACHE_TTL_MS: '1' }
+    );
+    assert.deepEqual(out, {});
+    const state = JSON.parse(fs.readFileSync(path.join(tmpDir, 'scratch', '.context_guard_state.json'), 'utf8'));
+    assert.equal(state['conv-auto-pc'].awaitingPostCompact, true);
+    assert.equal(state['conv-auto-pc'].warnedLevel, 0);
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
